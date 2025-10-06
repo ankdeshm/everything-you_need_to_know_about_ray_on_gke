@@ -1,0 +1,75 @@
+# raycluster-tpu-dws.yaml
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: raycluster-tpu-dws
+  namespace: default
+spec:
+  rayVersion: '2.43.0' # Ensure this matches your image's Ray version
+  headGroupSpec:
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+    template:
+      spec:
+        # Head node should not be on TPU nodes
+        nodeSelector:
+          cloud.google.com/gke-nodepool: default-pool # Example: run head on a standard node pool
+        containers:
+        - name: ray-head
+          image: rayproject/ray:2.43.0-py310 # REPLACE: e.g., rayproject/ray-ml:2.43.0-py310-tpu
+          ports:
+          - containerPort: 6379
+            name: gcs-server
+          - containerPort: 8265
+            name: dashboard
+          - containerPort: 10001
+            name: client
+          resources:
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+            requests:
+              cpu: "1"
+              memory: "1Gi"
+
+  workerGroupSpecs:
+  - replicas: 1        # You want 1 replica of the entire 4x4 slice
+    minReplicas: 1     # Must be 1 for this group
+    maxReplicas: 1     # Must be 1 for this group
+    numOfHosts: 4      # CRUCIAL: Specifies the number of VMs in the slice
+    groupName: tpu-worker-group
+    rayStartParams: {}
+    template:
+      spec:
+        nodeSelector:
+          cloud.google.com/gke-nodepool: zt-v6e-flex-multi-host
+          cloud.google.com/gke-tpu-accelerator: tpu-v6e-slice
+          cloud.google.com/gke-tpu-topology: 4x4
+        tolerations:
+        - key: "google.com/tpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+        containers:
+        - name: ray-worker
+          image: rayproject/ray:2.43.0-py310 # REPLACE: Must be a TPU-compatible image
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh","-c","ray stop"]
+          resources:
+            limits:
+              google.com/tpu: 4 # Each ct6e-standard-4t VM has 4 chips
+              cpu: "170"        # ct6e-standard-4t has 180 vCPUs
+              memory: "700Gi"     # ct6e-standard-4t has 720 GiB
+            requests:
+              google.com/tpu: 4
+              cpu: "40"        # Request a portion to ensure scheduling
+              memory: "100Gi"
+          env:
+            # Environment variables often needed for JAX/TPU on GKE v6e
+            - name: JAX_PLATFORMS
+              value: "tpu,cpu"
+            - name: ENABLE_PJRT_COMPATIBILITY
+              value: "true"
+            # The GKE KubeRay webhook will inject TPU_WORKER_ID and TPU_WORKER_HOSTNAMES
+
